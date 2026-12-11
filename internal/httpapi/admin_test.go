@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1109,6 +1110,53 @@ func TestNotebookIconsAreServedAndAllowedByTheCSP(t *testing.T) {
 	// template looks like and what nothing else here would catch.
 	if notebookIcon.Path == cloudNotebookIcon.Path {
 		t.Fatal("both notebook rows draw the same icon")
+	}
+}
+
+// TestAppLogoIsOnEveryPageAndServedAsAPNG: the Vive Notes icon is the brand mark and the favicon on
+// the signed-out pages as well as the dashboard. It is the one PNG among SVGs, so the content type
+// is the thing most likely to come out wrong: an image/svg+xml header on PNG bytes is a broken image.
+func TestAppLogoIsOnEveryPageAndServedAsAPNG(t *testing.T) {
+	plainToken, tokenHash, err := auth.MintAdminSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := &fakeAdminStore{
+		accountCount: 1,
+		account:      store.Account{ID: "10000000-0000-0000-0000-000000000001", Email: "owner@example.com"},
+		sessions:     map[string]string{string(tokenHash): "10000000-0000-0000-0000-000000000001"},
+	}
+	handler := newAdminTestHandler(database)
+
+	login := httptest.NewRecorder()
+	handler.ServeHTTP(login, httptest.NewRequest(http.MethodGet, "/login", nil))
+	dashboard := httptest.NewRecorder()
+	dashboardRequest := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	dashboardRequest.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: plainToken})
+	handler.ServeHTTP(dashboard, dashboardRequest)
+
+	for name, body := range map[string]string{"login": login.Body.String(), "dashboard": dashboard.Body.String()} {
+		if !strings.Contains(body, `<link rel="icon" type="image/png" href="`+appLogo.Path+`">`) {
+			t.Fatalf("the %s page has no favicon", name)
+		}
+		if !strings.Contains(body, `<img src="`+appLogo.Path+`"`) {
+			t.Fatalf("the %s page does not draw the app logo", name)
+		}
+	}
+
+	asset := httptest.NewRecorder()
+	handler.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, appLogo.Path, nil))
+	if asset.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", appLogo.Path, asset.Code)
+	}
+	if contentType := asset.Header().Get("Content-Type"); contentType != "image/png" {
+		t.Fatalf("%s Content-Type = %q, want image/png", appLogo.Path, contentType)
+	}
+	if !bytes.HasPrefix(asset.Body.Bytes(), []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatalf("%s did not answer with a PNG", appLogo.Path)
+	}
+	if !strings.HasSuffix(appLogo.Path, ".png") {
+		t.Fatalf("logo path %q does not end in .png", appLogo.Path)
 	}
 }
 

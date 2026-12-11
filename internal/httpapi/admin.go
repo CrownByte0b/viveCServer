@@ -133,6 +133,7 @@ func (application adminApplication) handler(pool *pgxpool.Pool) http.Handler {
 	mux.HandleFunc("GET "+adminScriptPath, application.handleAdminScript)
 	mux.HandleFunc("GET "+notebookIcon.Path, application.handleIcon(notebookIcon))
 	mux.HandleFunc("GET "+cloudNotebookIcon.Path, application.handleIcon(cloudNotebookIcon))
+	mux.HandleFunc("GET "+appLogo.Path, application.handleIcon(appLogo))
 	mux.HandleFunc("GET /{$}", application.handleRoot)
 	mux.HandleFunc("GET /setup", application.handleSetupPage)
 	mux.HandleFunc("POST /setup", application.handleSetup)
@@ -395,7 +396,7 @@ func (application adminApplication) handleDashboard(w http.ResponseWriter, r *ht
 
 	application.writeAdminPage(w, http.StatusOK, adminDashboardTemplate, dashboardPageData{
 		Email:              account.Email,
-		CreatedAt:          formatAdminTime(account.CreatedAt),
+		CreatedAt:          formatAdminDate(account.CreatedAt),
 		Storage:            formatByteCount(account.StorageBytes),
 		ActiveDeviceCount:  activeDeviceCount,
 		DeviceCount:        len(devices),
@@ -877,6 +878,12 @@ func withAdminSecurityHeaders(next http.Handler) http.Handler {
 
 func formatAdminTime(value time.Time) string {
 	return value.Local().Format("Jan 2, 2006 at 3:04 PM")
+}
+
+// formatAdminDate is the day alone, for "owner since": the minute an account was created is not
+// something anyone needs, and the shorter value sits on one line beside the other figures.
+func formatAdminDate(value time.Time) string {
+	return value.Local().Format("Jan 2, 2006")
 }
 
 func formatOptionalAdminTime(value *time.Time, fallback string) string {

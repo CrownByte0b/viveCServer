@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/AquilaIgnis/viveCServer/assets"
 	"github.com/AquilaIgnis/viveCServer/internal/version"
@@ -128,7 +129,7 @@ func (application adminApplication) handleAdminScript(w http.ResponseWriter, r *
 // request arrived on is already the whole of the routing decision.
 func (application adminApplication) handleIcon(icon adminIcon) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Content-Type", icon.contentType)
 		w.Header().Set("Cache-Control", assetCacheControl)
 		_, _ = w.Write(icon.content)
 	}
@@ -146,10 +147,11 @@ var (
 	adminScriptPath     = contentAddressedPath("admin", "js", adminScript)
 )
 
-// adminIcon is one embedded drawing and the digest-carrying path it is served from.
+// adminIcon is one embedded image and the digest-carrying path it is served from.
 type adminIcon struct {
-	Path    string
-	content []byte
+	Path        string
+	contentType string
+	content     []byte
 }
 
 // The notebook icons, which are drawings rather than the typographic glyphs the rest of the panel
@@ -171,7 +173,12 @@ var (
 	cloudNotebookIcon = mustLoadIcon("cloud-notebook.svg", "cloud-notebook")
 )
 
-// mustLoadIcon reads one drawing at startup and panics if it is not there.
+// appLogo is the Vive Notes app icon: the brand mark on every page and the tab's favicon. It is the
+// real artwork from vivenotes.net rather than a lettered tile, so the panel reads as part of the app
+// it serves. One 128px file covers both, the largest it is drawn being 64px on a 2x display.
+var appLogo = mustLoadIcon("vivenotes-logo.png", "vivenotes-logo")
+
+// mustLoadIcon reads one image at startup and panics if it is not there.
 //
 // A panic during package initialisation rather than an error at request time: the file is compiled
 // into this binary, so a missing one is a build that should never have been produced, and the only
@@ -181,7 +188,15 @@ func mustLoadIcon(fileName string, servedName string) adminIcon {
 	if err != nil {
 		panic("admin icon " + fileName + " is not embedded: " + err.Error())
 	}
-	return adminIcon{Path: contentAddressedPath(servedName, "svg", string(content)), content: content}
+	extension, contentType := "svg", "image/svg+xml; charset=utf-8"
+	if strings.HasSuffix(fileName, ".png") {
+		extension, contentType = "png", "image/png"
+	}
+	return adminIcon{
+		Path:        contentAddressedPath(servedName, extension, string(content)),
+		contentType: contentType,
+		content:     content,
+	}
 }
 
 func contentAddressedPath(name string, extension string, content string) string {
@@ -195,16 +210,34 @@ var pageHead = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e1013">
+  <link rel="icon" type="image/png" href="` + appLogo.Path + `">
   <link rel="stylesheet" href="` + adminStylesheetPath + `">
 `
+
+// inkStroke is the hand-drawn line vivenotes.net draws under its headline, in the orange the
+// notebook drawings also use. It is the panel's one ornament, and it goes under page titles only.
+// Inline rather than an <img> so the stylesheet can colour it; it stretches to whatever width the
+// title has, and the non-scaling stroke keeps the line equally heavy under "Sign in" and under a
+// long title.
+const inkStroke = `<svg class="ink-stroke" viewBox="0 0 372 22" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M4 15C61 7 129 5 196 8c58 3 118 9 172 3" vector-effect="non-scaling-stroke"/></svg>`
+
+// authBrand is the lockup at the top of every signed-out page: the app's icon, its name, and which
+// part of it this is. Not a link, since a signed-out visitor has nowhere else here to go.
+var authBrand = `<div class="auth-brand"><img src="` + appLogo.Path + `" alt="" width="44" height="44"><div><strong>Vive Notes</strong><span>Community server</span></div></div>`
+
+// deviceGlyph is a tablet with a pen writing on it, the pairing the app icon draws. It is drawn in
+// currentColor, so an active device's tile is azure and a revoked one's is grey. Inline, unlike the
+// notebook drawings: one person has a handful of devices, not the hundreds of rows a notebook list
+// can reach.
+const deviceGlyph = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" focusable="false"><rect x="3" y="3" width="13" height="17.5" rx="2.2"/><path class="glyph-halo" d="M18.86 4.66 20.74 6.14 11.9 17.36 9.4 18.6 10.02 15.88Z"/><path d="M18.86 4.66 20.74 6.14 11.9 17.36 9.4 18.6 10.02 15.88Z"/></svg>`
 
 var setupPageHTML = pageHead + `<title>Set up viveCServer</title>
 </head>
 <body class="centered-page">
   <main class="auth-shell">
-    <div class="brand-mark" aria-hidden="true">V</div>
-    <p class="eyebrow">viveCServer</p>
-    <h1>Make this server yours</h1>
+    ` + authBrand + `
+    <h1><span class="inked">Set up your server` + inkStroke + `</span></h1>
     <p class="lede">Create the owner account. Setup closes permanently after this step.</p>
     {{if .Error}}<div class="notice error" role="alert">{{.Error}}</div>{{end}}
     <form method="post" action="/setup" class="stacked-form">
@@ -219,9 +252,9 @@ var setupPageHTML = pageHead + `<title>Set up viveCServer</title>
       <label>Confirm password
         <input type="password" name="password_confirmation" minlength="8" maxlength="1024" autocomplete="new-password" required>
       </label>
-      <button type="submit">Complete setup</button>
+      <button type="submit">Create owner account</button>
     </form>
-    <p class="security-note"><span aria-hidden="true">●</span> Your notes remain opaque to this server.</p>
+    <p class="security-note">Your notes remain opaque to this server.</p>
   </main>
 </body>
 </html>`
@@ -230,10 +263,9 @@ var loginPageHTML = pageHead + `<title>Sign in · viveCServer</title>
 </head>
 <body class="centered-page">
   <main class="auth-shell">
-    <div class="brand-mark" aria-hidden="true">V</div>
-    <p class="eyebrow">viveCServer admin</p>
-    <h1>Welcome back</h1>
-    <p class="lede">Sign in to inspect this server and manage registered devices.</p>
+    ` + authBrand + `
+    <h1><span class="inked">Sign in` + inkStroke + `</span></h1>
+    <p class="lede">Manage the devices and notebooks that sync to this server.</p>
     {{if .Message}}<div class="notice success" role="status">{{.Message}}</div>{{end}}
     {{if .Error}}<div class="notice error" role="alert">{{.Error}}</div>{{end}}
     <form method="post" action="/login" class="stacked-form">
@@ -263,28 +295,28 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
          what an unauthenticated visitor learns there should not include which build to look up
          known problems for. -->
     <div class="topbar-identity">
-      <a class="brand" href="/admin"><span class="brand-mark small" aria-hidden="true">V</span><span>viveCServer</span></a>
+      <a class="brand" href="/admin"><img src="` + appLogo.Path + `" alt="" width="32" height="32"><span class="brand-name">Vive Notes</span><span class="brand-product">Community server</span></a>
       <span class="version-tag"><span class="visually-hidden">Server version </span>v` + version.Current + `</span>
       <span class="version-tag">sync API ` + version.OpenApi + `</span>
     </div>
     <form method="post" action="/logout">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button type="submit" class="button-secondary">Sign out</button>
+      <button type="submit" class="button-secondary button-small">Sign out</button>
     </form>
   </header>
   <main class="dashboard">
-    <section class="hero">
-      <div>
-        <p class="eyebrow">Server overview</p>
-        <h1>Everything is running.</h1>
-        <p class="lede">This server is configured for <strong>{{.Email}}</strong>.</p>
+    <section class="overview">
+      <div class="overview-title">
+        <h1><span class="inked">Your sync server` + inkStroke + `</span></h1>
+        <p class="lede">Notebooks from every device signed in as <strong>{{.Email}}</strong> sync here.</p>
       </div>
-      <span class="status-pill"><span></span> Online</span>
-    </section>
-    <section class="metric-grid" aria-label="Server statistics">
-      <article class="metric"><span>Active devices</span><strong>{{.ActiveDeviceCount}}</strong><small>{{.DeviceCount}} total</small></article>
-      <article class="metric"><span>Synced storage</span><strong>{{.Storage}}</strong><small>Attachment blobs</small></article>
-      <article class="metric"><span>Account created</span><strong class="metric-date">{{.CreatedAt}}</strong><small>Owner account</small></article>
+      <!-- Three figures on the page itself rather than three cards: they are one line of facts about
+           one server, and a row of identical tiles made them look like a product's dashboard. -->
+      <dl class="ledger" aria-label="Server statistics">
+        <div><dt>Active devices</dt><dd>{{.ActiveDeviceCount}}<small> of {{.DeviceCount}}</small></dd></div>
+        <div><dt>Attachments</dt><dd>{{.Storage}}</dd></div>
+        <div><dt>Owner since</dt><dd>{{.CreatedAt}}</dd></div>
+      </dl>
     </section>
     <section class="panel" id="contents">
       <div class="panel-heading tabbed">
@@ -309,18 +341,18 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
       <div class="record-list">
         {{range .Devices}}
         <article class="record-row" id="device-{{.ID}}">
-          <div class="record-icon" aria-hidden="true">◆</div>
+          <div class="record-icon device{{if not .Active}} revoked{{end}}" aria-hidden="true">` + deviceGlyph + `</div>
           <div class="record-main">
             <div class="record-title"><strong>{{.Name}}</strong>{{if .Active}}<span class="record-state active">Active</span>{{else}}<span class="record-state">Revoked</span>{{end}}</div>
-            <p>{{if .Platform}}{{.Platform}} · {{end}}Last seen {{.LastSeenAt}}</p>
-            <small>Registered {{.CreatedAt}}{{if .RevokedAt}} · Revoked {{.RevokedAt}}{{end}}</small>
+            <p>{{if .Platform}}{{.Platform}}, last seen{{else}}Last seen{{end}} {{.LastSeenAt}}</p>
+            <small>Registered {{.CreatedAt}}{{if .RevokedAt}}, revoked {{.RevokedAt}}{{end}}</small>
           </div>
           {{if .Active}}
           <form method="post" action="/admin/devices/{{.ID}}/rename" class="device-rename">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <label class="visually-hidden" for="rename-{{.ID}}">Name for this device</label>
             <input id="rename-{{.ID}}" type="text" name="name" value="{{.Name}}" maxlength="128" required>
-            <button type="submit">Rename</button>
+            <button type="submit" class="button-secondary">Rename</button>
           </form>
           <form method="post" action="/admin/devices/{{.ID}}/revoke">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -336,7 +368,7 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
         {{end}}
       </div>
       {{else}}
-      <div class="empty-state"><span aria-hidden="true">◇</span><h3>No devices yet</h3><p>Connect viveNotes to the sync port to register the first device.</p></div>
+      <div class="empty-state"><h3>No devices yet</h3><p>Connect viveNotes to the sync port to register the first device.</p></div>
       {{end}}
       </div>
       <div data-panel="notebooks"{{if ne .SelectedTab "notebooks"}} hidden{{end}}>
@@ -388,7 +420,7 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
       {{if .HiddenCloudCount}}<p class="list-note">{{.HiddenCloudCount}} more not shown.</p>{{end}}
       {{end}}
       {{else}}
-      <div class="empty-state"><span aria-hidden="true">◇</span><h3>No notebooks yet</h3><p>Notebooks appear here once a device syncs them to this server.</p></div>
+      <div class="empty-state"><h3>No notebooks yet</h3><p>Notebooks appear here once a device syncs them to this server.</p></div>
       {{end}}
       </div>
       <div data-panel="archived"{{if ne .SelectedTab "archived"}} hidden{{end}}>
@@ -396,7 +428,9 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
       <div class="record-list">
         {{range .ArchivedNotebooks}}
         <article class="record-row">
-          <div class="record-icon archived" aria-hidden="true">▣</div>
+          <!-- The synced notebook's own drawing, greyed: an archived notebook is the same notebook,
+               no longer on any device, so it gets the same picture rather than a stand-in glyph. -->
+          <div class="record-icon archived"><img src="` + notebookIcon.Path + `" alt="" width="16" height="16"></div>
           <div class="record-main">
             <div class="record-title"><strong>{{.Name}}</strong><span class="record-state">Archived</span></div>
             <p>Archived {{.UpdatedAt}}</p>
@@ -411,13 +445,13 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
       </div>
       {{if .HiddenArchivedCount}}<p class="list-note">{{.HiddenArchivedCount}} more not shown.</p>{{end}}
       {{else}}
-      <div class="empty-state"><span aria-hidden="true">◇</span><h3>No archived notebooks</h3><p>Notebooks deleted by a synced client are retained here until you delete them for good.</p></div>
+      <div class="empty-state"><h3>No archived notebooks</h3><p>Notebooks deleted by a synced client are retained here until you delete them for good.</p></div>
       {{end}}
       </div>
     </section>
     <section class="panel live-log-panel" aria-labelledby="live-log-title">
       <div class="panel-heading">
-        <div><p class="eyebrow">Diagnostics</p><h2 id="live-log-title">Live server logs</h2></div>
+        <h2 id="live-log-title">Live server logs</h2>
         <div class="log-actions">
           <span id="live-log-status" class="log-status connecting"><span></span> Connecting</span>
           <button id="clear-live-logs" type="button" class="button-secondary button-small">Clear</button>
@@ -428,7 +462,7 @@ var dashboardPageHTML = pageHead + `<title>Admin · viveCServer</title>
       </div>
       <p class="log-note">Only new events are shown. Logs are not stored by the admin panel and disappear when this page is reloaded.</p>
     </section>
-    <p class="footer-note">Admin interface on port 8080 · Device sync API on port 8281</p>
+    <p class="footer-note"><span>Admin panel on port 8080</span><span>Device sync on port 8281</span></p>
   </main>
 </body>
 </html>`
@@ -437,8 +471,7 @@ var errorPageHTML = pageHead + `<title>{{.Title}} · viveCServer</title>
 </head>
 <body class="centered-page">
   <main class="auth-shell compact">
-    <div class="brand-mark" aria-hidden="true">!</div>
-    <p class="eyebrow">viveCServer</p>
+    ` + authBrand + `
     <h1>{{.Title}}</h1>
     <p class="lede">{{.Message}}</p>
     <a class="button-link" href="/">Return home</a>
@@ -446,160 +479,261 @@ var errorPageHTML = pageHead + `<title>{{.Title}} · viveCServer</title>
 </body>
 </html>`
 
+// The palette is vivenotes.net's own (website/static/style.css there): the same paper, panels, and
+// azure, so the panel reads as part of the app it serves instead of as a generic admin template.
+// The type is the system stack for the same reason the site uses it -- no font requests -- which
+// this panel's CSP (no font-src) would refuse anyway.
 const adminStylesheet = `
 :root {
   color-scheme: dark;
-  --background: #090c0b;
-  --surface: #111613;
-  --surface-raised: #171e1a;
-  --border: #27332c;
-  --text: #f3f7f4;
-  --muted: #9baaa0;
-  --accent: #72e6a5;
-  --accent-dark: #07150d;
-  --danger: #ff8e8e;
-  --danger-bg: #2b1517;
-  --success-bg: #10291c;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --paper: #0e1013;
+  --paper-2: #14171c;
+  --panel: #191d23;
+  --panel-2: #1f242b;
+  --line: #272d36;
+  --line-soft: #1c2129;
+  --line-strong: #38404c;
+  --text: #e8ecf2;
+  --text-2: #a8b2c0;
+  --text-3: #6d7889;
+  --azure: #2b8cff;
+  --azure-hover: #3f99ff;
+  --azure-text: #8fc3ff;
+  --azure-soft: rgba(43, 140, 255, .13);
+  --azure-glow: rgba(43, 140, 255, .28);
+  --ink: #ff8c1a;
+  --green: #35c759;
+  --green-text: #6fe08d;
+  --red: #ff5d68;
+  --red-text: #ff9ba2;
+  --grid: rgba(120, 150, 200, .055);
+  --radius: 14px;
+  --radius-lg: 20px;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--sans);
 }
-* { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(circle at 50% -20%, #183124 0, var(--background) 40rem); }
+*, *::before, *::after { box-sizing: border-box; }
+/* Every device action redirects to #device-<id>; the sticky bar would otherwise cover that row. */
+html { scroll-padding-top: 5.5rem; }
+/* The page is a sheet of the app's grid paper, as vivenotes.net is. */
+body {
+  margin: 0; min-height: 100vh; color: var(--text); line-height: 1.5;
+  background-color: var(--paper);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 46px 46px;
+  -webkit-font-smoothing: antialiased;
+}
 button, input { font: inherit; }
-.centered-page { display: grid; place-items: center; padding: 2rem 1rem; }
-.auth-shell { width: min(100%, 29rem); padding: 2.25rem; border: 1px solid var(--border); border-radius: 1.25rem; background: color-mix(in srgb, var(--surface) 94%, transparent); box-shadow: 0 1.5rem 5rem #0008; }
-.auth-shell.compact { text-align: center; }
-.brand-mark { display: grid; width: 3rem; height: 3rem; place-items: center; margin-bottom: 1.25rem; border-radius: .9rem; color: var(--accent-dark); background: var(--accent); font-weight: 900; letter-spacing: -.08em; }
-.brand-mark.small { width: 2rem; height: 2rem; margin: 0; border-radius: .6rem; font-size: .85rem; }
-.eyebrow { margin: 0 0 .5rem; color: var(--accent); font-size: .74rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
-h1 { margin: 0; font-size: clamp(2rem, 7vw, 3rem); line-height: 1.04; letter-spacing: -.045em; }
-h2 { margin: .15rem 0 0; font-size: 1.45rem; letter-spacing: -.025em; }
-h3 { margin: .75rem 0 .25rem; }
-.lede { margin: 1rem 0 1.75rem; color: var(--muted); line-height: 1.6; }
-.lede strong { color: var(--text); }
-.stacked-form { display: grid; gap: 1.1rem; }
-label { display: grid; gap: .48rem; color: #dce5df; font-size: .9rem; font-weight: 700; }
-input { width: 100%; padding: .85rem .95rem; border: 1px solid #35443a; border-radius: .7rem; outline: none; color: var(--text); background: #0b0f0d; transition: border-color .15s, box-shadow .15s; }
-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #72e6a522; }
-.field-hint { color: var(--muted); font-size: .76rem; font-weight: 450; }
-button, .button-link { display: inline-flex; align-items: center; justify-content: center; min-height: 2.7rem; padding: .7rem 1rem; border: 0; border-radius: .7rem; color: var(--accent-dark); background: var(--accent); font-weight: 800; text-decoration: none; cursor: pointer; }
-button:hover, .button-link:hover { filter: brightness(1.08); }
-button:disabled { opacity: .5; cursor: not-allowed; filter: none; }
-.button-secondary { min-height: 2.35rem; border: 1px solid var(--border); color: var(--text); background: var(--surface-raised); }
-.button-danger { min-height: 2.35rem; border: 1px solid #653338; color: var(--danger); background: transparent; }
-.security-note { margin: 1.5rem 0 0; color: var(--muted); font-size: .78rem; text-align: center; }
-.security-note span { color: var(--accent); }
-.notice { margin: 0 0 1.25rem; padding: .8rem .9rem; border: 1px solid; border-radius: .7rem; font-size: .86rem; line-height: 1.45; }
-.notice.error { border-color: #613338; color: #ffc0c0; background: var(--danger-bg); }
-.notice.success { border-color: #295f40; color: #b9f8d2; background: var(--success-bg); }
-.topbar { display: flex; align-items: center; justify-content: space-between; min-height: 4.5rem; padding: .75rem max(1rem, calc((100vw - 70rem) / 2)); border-bottom: 1px solid var(--border); background: #090c0bdd; backdrop-filter: blur(1rem); }
-.brand { display: flex; align-items: center; gap: .7rem; color: var(--text); font-weight: 850; text-decoration: none; }
-.topbar-identity { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
-.version-tag { padding: .2rem .45rem; border: 1px solid var(--border); border-radius: .45rem; color: var(--muted); background: var(--surface-raised); font-size: .7rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0; white-space: nowrap; }
-.dashboard { width: min(100% - 2rem, 70rem); margin: 0 auto; padding: 4.5rem 0 2rem; }
-.hero { display: flex; align-items: flex-start; justify-content: space-between; gap: 2rem; }
-.hero .lede { margin-bottom: 0; }
-.status-pill { display: inline-flex; align-items: center; gap: .5rem; padding: .5rem .75rem; border: 1px solid #295f40; border-radius: 999px; color: #b9f8d2; background: var(--success-bg); font-size: .8rem; font-weight: 800; white-space: nowrap; }
-.status-pill span { width: .48rem; height: .48rem; border-radius: 50%; background: var(--accent); box-shadow: 0 0 .7rem var(--accent); }
-.metric-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin: 2.5rem 0; }
-.metric { display: grid; gap: .4rem; min-height: 9rem; padding: 1.25rem; border: 1px solid var(--border); border-radius: 1rem; background: linear-gradient(145deg, var(--surface-raised), var(--surface)); }
-.metric span, .metric small { color: var(--muted); font-size: .78rem; }
-.metric strong { margin-top: auto; font-size: 2rem; letter-spacing: -.04em; }
-.metric strong.metric-date { font-size: 1.05rem; letter-spacing: -.015em; }
-.list-note { margin: 0; padding: 0 1.35rem 1.2rem; color: var(--muted); font-size: .76rem; }
-.panel-actions { display: flex; align-items: center; gap: .75rem; }
-/* The tab strip is the panel's title: "Devices" and "Notebooks" name their own contents better than
-   a heading above them could, so the heading loses its eyebrow and h2 and carries these instead. */
-.panel-heading.tabbed { padding: .8rem 1rem .8rem .9rem; }
-.tab-strip { display: flex; gap: .3rem; }
-.tab { display: inline-flex; align-items: center; gap: .55rem; padding: .5rem .8rem; border: 1px solid transparent; border-radius: .75rem; color: var(--muted); font-size: 1rem; font-weight: 800; letter-spacing: -.02em; text-decoration: none; }
-.tab:hover { color: var(--text); background: #ffffff06; }
-.tab.is-selected { border-color: var(--border); color: var(--text); background: var(--surface-raised); }
-.tab .count-badge { min-width: 1.7rem; height: 1.7rem; color: var(--muted); background: #ffffff0a; font-size: .72rem; }
-.tab.is-selected .count-badge { color: var(--accent); background: #72e6a513; }
+a { color: var(--azure); }
+:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
 /* A class that sets a display value outranks the browser's own [hidden] rule, and the panel actions
    carry one. Without this, hiding them on the notebooks tab would not hide them. */
 [hidden] { display: none !important; }
-.panel { overflow: hidden; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface); }
-.panel + .panel { margin-top: 1rem; }
-.panel-heading { display: flex; align-items: center; justify-content: space-between; padding: 1.35rem; border-bottom: 1px solid var(--border); }
-.count-badge { display: grid; min-width: 2rem; height: 2rem; place-items: center; border-radius: 999px; color: var(--accent); background: #72e6a513; font-size: .8rem; font-weight: 850; }
+h1 { margin: 0; font-size: clamp(1.9rem, 4.6vw, 2.6rem); font-weight: 760; line-height: 1.1; letter-spacing: -.032em; }
+h2 { margin: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: -.015em; }
+h3 { margin: 0; font-size: 1rem; font-weight: 650; letter-spacing: -.01em; }
+.lede { max-width: 52ch; margin: 1.15rem 0 0; color: var(--text-2); font-size: 1.02rem; text-wrap: pretty; }
+.lede strong { color: var(--text); font-weight: 650; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The ink line under a page title. */
+.inked { position: relative; display: inline-block; }
+.ink-stroke { position: absolute; left: -.03em; bottom: -.3em; width: calc(100% + .06em); height: .32em; overflow: visible; }
+.ink-stroke path { fill: none; stroke: var(--ink); stroke-width: 3.5; stroke-linecap: round; opacity: .92; }
+/* Written in once, on the signed-out pages only. The dashboard reloads after every device action,
+   and a flourish replayed on each click is noise. */
+@media (prefers-reduced-motion: no-preference) {
+  .centered-page .ink-stroke { animation: ink-write .65s cubic-bezier(.35, .1, .25, 1) .2s both; }
+}
+@keyframes ink-write {
+  from { clip-path: inset(-60% 102% -60% -2%); }
+  to { clip-path: inset(-60% -2% -60% -2%); }
+}
+
+/* Controls */
+button, .button-link {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .7rem 1.2rem;
+  border: 1px solid transparent; border-radius: 11px; color: #fff; background: var(--azure);
+  font-size: .95rem; font-weight: 650; letter-spacing: -.005em; text-decoration: none; cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+button:hover, .button-link:hover { background: var(--azure-hover); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.button-secondary { border-color: var(--line); color: var(--text); background: var(--panel-2); }
+.button-secondary:hover { border-color: var(--line-strong); background: #262c35; }
+.button-danger { border-color: rgba(255, 93, 104, .32); color: var(--red-text); background: transparent; }
+.button-danger:hover { border-color: var(--red); color: #fff; background: rgba(255, 93, 104, .14); }
+.button-small { min-height: 2.1rem; padding: .4rem .8rem; border-radius: 9px; font-size: .82rem; white-space: nowrap; }
+.stacked-form { display: grid; gap: 1.1rem; }
+.stacked-form button { margin-top: .35rem; box-shadow: 0 10px 30px -12px var(--azure-glow); }
+label { display: grid; gap: .45rem; color: var(--text-2); font-size: .88rem; font-weight: 600; }
+input {
+  width: 100%; padding: .75rem .9rem; border: 1px solid var(--line); border-radius: 10px; outline: none;
+  color: var(--text); background: var(--paper); transition: border-color .15s ease, box-shadow .15s ease;
+}
+input:hover { border-color: var(--line-strong); }
+input:focus { border-color: var(--azure); box-shadow: 0 0 0 3px var(--azure-soft); }
+.field-hint { color: var(--text-3); font-size: .78rem; font-weight: 450; }
+.notice { margin: 0 0 1.25rem; padding: .75rem .9rem; border: 1px solid; border-radius: 10px; font-size: .88rem; line-height: 1.45; }
+.notice.error { border-color: rgba(255, 93, 104, .32); color: var(--red-text); background: rgba(255, 93, 104, .08); }
+.notice.success { border-color: rgba(53, 199, 89, .3); color: var(--green-text); background: rgba(53, 199, 89, .08); }
+
+/* Signed-out pages */
+.centered-page { display: grid; place-items: center; padding: 2.5rem 1rem; }
+.auth-shell {
+  width: min(100%, 27rem); padding: 2.1rem 2.25rem 2.25rem; border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--panel); box-shadow: 0 40px 80px -40px rgba(0, 0, 0, .9);
+}
+.auth-brand { display: flex; align-items: center; gap: .75rem; margin-bottom: 2.4rem; }
+.auth-brand img { flex: none; border-radius: 10px; }
+.auth-brand div { display: grid; line-height: 1.3; }
+.auth-brand strong { font-size: 1rem; letter-spacing: -.012em; }
+.auth-brand span { color: var(--text-3); font-size: .84rem; }
+.auth-shell .lede { margin-bottom: 1.75rem; font-size: .96rem; }
+.auth-shell.compact .lede { margin-bottom: 1.5rem; }
+.security-note { margin: 1.5rem 0 0; color: var(--text-3); font-size: .8rem; }
+
+/* Signed-in bar */
+.topbar {
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: .7rem max(1rem, calc((100vw - 70rem) / 2)); border-bottom: 1px solid var(--line-soft);
+  background: rgba(14, 16, 19, .82); backdrop-filter: blur(14px);
+}
+.topbar-identity { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .7rem; min-width: 0; }
+.brand { display: inline-flex; align-items: center; gap: .6rem; margin-right: .3rem; color: var(--text); text-decoration: none; }
+.brand img { flex: none; border-radius: 8px; }
+.brand-name { font-size: 1.02rem; font-weight: 700; letter-spacing: -.012em; }
+.brand-product { padding-left: .6rem; border-left: 1px solid var(--line-strong); color: var(--text-2); font-size: .92rem; }
+.version-tag { padding: .12rem .5rem; border: 1px solid var(--line); border-radius: 999px; color: var(--text-3); font-size: .74rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Overview */
+.dashboard { width: min(100% - 2rem, 70rem); margin: 0 auto; padding: 3.5rem 0 2.5rem; }
+.overview { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 2rem 3rem; margin-bottom: 2.75rem; }
+.overview-title { flex: 1 1 24rem; min-width: 0; }
+.ledger { display: flex; margin: 0; }
+.ledger > div { padding: 0 1.5rem; border-left: 1px solid var(--line); }
+.ledger > div:first-child { padding-left: 0; border-left: 0; }
+.ledger > div:last-child { padding-right: 0; }
+.ledger dt { color: var(--text-3); font-size: .82rem; }
+.ledger dd { margin: .15rem 0 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -.022em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ledger dd small { color: var(--text-3); font-size: .9rem; font-weight: 500; letter-spacing: 0; }
+
+/* Panels */
+.panel { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
+.panel + .panel { margin-top: 1.25rem; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.35rem; border-bottom: 1px solid var(--line); }
+.panel-actions { display: flex; align-items: center; gap: .75rem; }
+.count-badge {
+  display: inline-grid; min-width: 1.6rem; height: 1.45rem; padding: 0 .4rem; place-items: center; border-radius: 999px;
+  color: var(--text-3); background: rgba(255, 255, 255, .05); font-size: .74rem; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+/* The tabs are a binder's section dividers: the chosen one joins the sheet below it, so which list
+   is showing is a matter of shape and not only of colour. The tab strip is the panel's title, so the
+   heading carries no h2 of its own. */
+.panel-heading.tabbed { align-items: flex-end; padding: .7rem .9rem 0; background: var(--paper-2); }
+.panel-heading.tabbed .panel-actions { align-self: center; padding-bottom: .7rem; }
+.tab-strip { display: flex; gap: .2rem; }
+.tab {
+  position: relative; display: inline-flex; align-items: center; gap: .55rem; margin-bottom: -1px; padding: .65rem 1rem .75rem;
+  border: 1px solid transparent; border-bottom: 0; border-radius: 12px 12px 0 0; color: var(--text-3);
+  font-size: .98rem; font-weight: 650; letter-spacing: -.01em; text-decoration: none; transition: color .15s ease;
+}
+.tab:hover { color: var(--text); }
+.tab.is-selected { border-color: var(--line); color: var(--text); background: var(--panel); }
+.tab.is-selected::before { content: ""; position: absolute; top: -1px; right: 12px; left: 12px; height: 2px; border-radius: 0 0 2px 2px; background: var(--azure); }
+.tab.is-selected .count-badge { color: var(--azure-text); background: var(--azure-soft); }
+
 /* One row shape for both tabs. A notebook and a device are different things, but a list of them is
    the same list, and switching tabs should not feel like switching pages. */
-.record-list { display: grid; }
-.record-row { display: flex; align-items: center; gap: 1rem; padding: 1.15rem 1.35rem; }
-.record-row + .record-row { border-top: 1px solid var(--border); }
-.record-icon { display: grid; flex: 0 0 2.5rem; height: 2.5rem; place-items: center; border-radius: .7rem; color: var(--accent); background: #72e6a510; }
-.record-main { min-width: 0; flex: 1; }
-.record-title { display: flex; align-items: center; gap: .65rem; }
-.record-title strong { overflow-wrap: anywhere; }
-.record-main p, .record-main small { margin: .25rem 0 0; color: var(--muted); font-size: .8rem; }
-.record-state { padding: .15rem .45rem; border-radius: 999px; color: var(--muted); background: #ffffff0a; font-size: .65rem; font-weight: 800; text-transform: uppercase; }
-.record-state.active { color: var(--accent); background: #72e6a510; }
-/* The divider between the synced notebooks and the ones only this server still holds. It sits
-   inside the list rather than above it, so the two groups read as one tab's contents split in two
-   and not as two panels that happen to be adjacent. */
-.list-divider { display: grid; gap: .2rem; padding: 1rem 1.35rem .8rem; border-top: 1px solid var(--border); background: #ffffff04; }
-.list-divider:first-child { border-top: 0; }
-.list-divider h3 { display: flex; align-items: center; gap: .55rem; margin: 0; font-size: .9rem; letter-spacing: -.02em; }
-.list-divider .count-badge { min-width: 1.6rem; height: 1.6rem; font-size: .7rem; }
-.list-divider p { max-width: 46rem; margin: 0; color: var(--muted); font-size: .76rem; line-height: 1.45; }
-/* The two notebook tiles hold a drawing rather than a glyph. It is authored at 16px and drawn at
-   1.5rem, which is the size the glyphs in the other tiles optically land at -- a smaller icon in the
-   same 2.5rem tile reads as a different kind of row, and these are the same kind of row.
-   The tints are the drawings' own blue rather than the device tile's green: a green plate behind a
-   blue notebook is the one combination that looks like a mistake instead of a choice. */
+/* minmax(0, 1fr), not the implicit auto track: an auto track grows to the rename field's intrinsic
+   width, which on a phone pushed every device row past the panel's edge. */
+.record-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+.record-row { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.35rem; }
+.record-row + .record-row { border-top: 1px solid var(--line-soft); }
+/* The row a device action just redirected back to. */
+.record-row:target { background: rgba(43, 140, 255, .06); }
+.record-icon { display: grid; flex: 0 0 2.6rem; height: 2.6rem; place-items: center; border: 1px solid var(--line); border-radius: 10px; color: var(--azure); background: var(--panel-2); }
+.record-icon.revoked { color: var(--text-3); }
+/* The tile's own colour, drawn wide under the pen, so the pen cuts the tablet's outline where it
+   crosses it instead of the two lines tangling. */
+.record-icon .glyph-halo { stroke: var(--panel-2); stroke-width: 4; }
+/* The notebook drawings are authored at 16px and drawn at 1.5rem, which is where the device glyph
+   optically lands in the same tile. */
 .record-icon img { display: block; width: 1.5rem; height: 1.5rem; }
-.record-icon.notebook { background: #007fff14; }
-.record-icon.cloud { color: #9aa9ff; background: #9aa9ff14; }
-.archive-delete { display: grid; justify-items: end; gap: .35rem; }
-.archive-delete small { color: var(--muted); font-size: .68rem; }
+.record-icon.archived img { filter: grayscale(1); opacity: .5; }
+.record-main { flex: 1; min-width: 0; }
+.record-title { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; }
+.record-title strong { font-weight: 650; overflow-wrap: anywhere; }
+.record-main p, .record-main small { display: block; margin: .2rem 0 0; color: var(--text-2); font-size: .86rem; }
+.record-main small { margin-top: .1rem; color: var(--text-3); font-size: .8rem; }
+.record-state { padding: .02rem .5rem; border: 1px solid var(--line); border-radius: 999px; color: var(--text-3); font-size: .72rem; font-weight: 600; }
+.record-state.active { border-color: rgba(53, 199, 89, .3); color: var(--green-text); background: rgba(53, 199, 89, .08); }
+.record-row button { min-height: 2.25rem; padding: .45rem .9rem; border-radius: 9px; font-size: .86rem; }
 /* The rename field sizes to its own content rather than taking the shared full-width input rule, so
    a device row stays a row: the point of renaming is to tell two rows apart at a glance. */
 .device-rename { display: flex; align-items: center; gap: .5rem; }
-.device-rename input { width: 12rem; min-height: 2.35rem; padding: .45rem .7rem; font-size: .85rem; }
-.device-rename button { min-height: 2.35rem; border: 1px solid var(--border); color: var(--text); background: var(--surface-raised); }
-.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.empty-state { padding: 4rem 1rem; color: var(--muted); text-align: center; }
-.empty-state > span { color: var(--accent); font-size: 2rem; }
-.empty-state p { margin: 0; }
-.log-actions { display: flex; align-items: center; gap: .75rem; }
-.button-small { min-height: 2rem; padding: .4rem .7rem; font-size: .75rem; }
-.log-status { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted); font-size: .74rem; font-weight: 800; }
-.log-status span { width: .45rem; height: .45rem; border-radius: 50%; background: #e9b949; }
-.log-status.live { color: #b9f8d2; }
-.log-status.live span { background: var(--accent); box-shadow: 0 0 .55rem var(--accent); }
-.log-status.reconnecting { color: #ffd98a; }
-.log-output { min-height: 15rem; max-height: 28rem; overflow: auto; padding: .8rem 1.35rem; background: #080b09; font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: .76rem; line-height: 1.55; }
-.log-empty { margin: 1rem 0; color: var(--muted); text-align: center; }
-.log-row { display: grid; grid-template-columns: 12rem 4rem minmax(0, 1fr); gap: .7rem; padding: .3rem 0; border-bottom: 1px solid #ffffff08; }
-.log-time, .log-attributes { color: #76847b; }
-.log-level { color: #9aa9ff; font-weight: 800; text-transform: uppercase; }
-.log-level.warn { color: #ffd36e; }
-.log-level.error { color: var(--danger); }
-.log-level.debug { color: #8f9a93; }
-.log-message { min-width: 0; overflow-wrap: anywhere; color: #dce5df; }
-.log-attributes { grid-column: 3; overflow-wrap: anywhere; }
-.log-note { margin: 0; padding: .75rem 1.35rem; border-top: 1px solid var(--border); color: var(--muted); font-size: .72rem; }
-.footer-note { margin: 1rem 0; color: #6f7d74; font-size: .75rem; text-align: center; }
+.device-rename input { width: 12rem; min-height: 2.25rem; padding: .45rem .7rem; font-size: .88rem; }
+.archive-delete { display: grid; justify-items: end; gap: .35rem; }
+/* The divider between the synced notebooks and the ones only this server still holds. It sits
+   inside the list rather than above it, so the two groups read as one tab's contents split in two
+   and not as two panels that happen to be adjacent. */
+.list-divider { display: grid; gap: .15rem; padding: 1rem 1.35rem .8rem; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-soft); background: rgba(14, 16, 19, .35); }
+.list-divider:first-child { border-top: 0; }
+.list-divider h3 { display: flex; align-items: center; gap: .5rem; font-size: .92rem; }
+.list-divider p { max-width: 62ch; margin: 0; color: var(--text-3); font-size: .82rem; }
+.list-note { margin: 0; padding: .75rem 1.35rem 1rem; border-top: 1px solid var(--line-soft); color: var(--text-3); font-size: .8rem; }
+.empty-state { margin: 1.35rem; padding: 3rem 1.5rem; border: 1px dashed #3b4655; border-radius: var(--radius); text-align: center; }
+.empty-state p { max-width: 44ch; margin: .35rem auto 0; color: var(--text-3); font-size: .9rem; }
+
+/* Live logs */
+.log-actions { display: flex; align-items: center; gap: .9rem; }
+.log-status { display: inline-flex; align-items: center; gap: .45rem; color: var(--text-3); font-size: .82rem; font-weight: 600; }
+.log-status span { width: 7px; height: 7px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 3px rgba(255, 140, 26, .14); }
+.log-status.live { color: var(--text-2); }
+.log-status.live span { background: var(--green); box-shadow: 0 0 0 3px rgba(53, 199, 89, .16); }
+.log-status.reconnecting { color: #ffb765; }
+.log-output { min-height: 15rem; max-height: 28rem; overflow: auto; padding: .75rem 1.35rem; background: var(--paper); font-family: var(--mono); font-size: .78rem; line-height: 1.55; }
+.log-empty { margin: 1.25rem 0; color: var(--text-3); font-family: var(--sans); font-size: .86rem; text-align: center; }
+.log-row { display: grid; grid-template-columns: 11.5rem 3.5rem minmax(0, 1fr); gap: .75rem; padding: .3rem 0; border-bottom: 1px solid var(--line-soft); }
+.log-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.log-level { color: var(--azure-text); font-weight: 700; }
+.log-level.warn { color: #ffb765; }
+.log-level.error { color: var(--red-text); }
+.log-level.debug { color: var(--text-3); }
+.log-message { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+.log-attributes { grid-column: 3; overflow-wrap: anywhere; color: var(--text-3); }
+.log-note { margin: 0; padding: .75rem 1.35rem; border-top: 1px solid var(--line); color: var(--text-3); font-size: .78rem; }
+.footer-note { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem 1.5rem; margin: 1.5rem 0 0; color: var(--text-3); font-size: .8rem; }
+
 @media (max-width: 720px) {
-  .auth-shell { padding: 1.5rem; }
-  .dashboard { padding-top: 2.5rem; }
-  .hero { display: grid; }
-  .metric-grid { grid-template-columns: 1fr; }
-  .metric { min-height: 7rem; }
-  .panel-heading.tabbed { align-items: stretch; flex-direction: column; gap: .75rem; }
-  .tab { flex: 1; justify-content: center; }
-  .panel-actions { align-items: stretch; flex-direction: column; }
-  .panel-actions button { width: 100%; }
-  .record-row { align-items: flex-start; flex-wrap: wrap; }
-  .record-row form { width: 100%; padding-left: 3.5rem; }
-  .record-row button { width: 100%; }
-  .live-log-panel .panel-heading { align-items: flex-start; gap: 1rem; }
-  .log-actions { align-items: flex-end; flex-direction: column; }
+  .auth-shell { padding: 1.6rem 1.35rem 1.75rem; }
+  .auth-brand { margin-bottom: 2rem; }
+  .topbar { padding: .6rem 1rem; }
+  .brand-product { display: none; }
+  .dashboard { padding-top: 2.25rem; }
+  .overview { gap: 1.75rem; margin-bottom: 2rem; }
+  .ledger { width: 100%; }
+  .ledger > div { flex: 1 1 auto; min-width: 0; padding: 0 .75rem; }
+  .ledger dd { font-size: 1.05rem; white-space: normal; }
+  /* Actions above the tabs, so the chosen tab still meets the list it opens. */
+  .panel-heading.tabbed { flex-direction: column-reverse; align-items: stretch; gap: 0; padding: .6rem .6rem 0; }
+  .panel-heading.tabbed .panel-actions { padding-bottom: .6rem; }
+  .panel-actions form, .panel-actions button { width: 100%; }
+  .tab { flex: 1; min-width: 0; justify-content: center; gap: .35rem; padding: .6rem .3rem .7rem; font-size: .86rem; }
+  .tab .count-badge { min-width: 1.35rem; padding: 0 .3rem; }
+  .record-row { flex-wrap: wrap; align-items: flex-start; }
+  .record-row form { width: 100%; padding-left: 3.6rem; }
+  .device-rename input { flex: 1; width: auto; min-width: 0; }
+  .archive-delete button, .record-row form:not(.device-rename) button { width: 100%; }
+  .live-log-panel .panel-heading { flex-wrap: wrap; }
   .log-row { grid-template-columns: 1fr 4rem; gap: .25rem .7rem; }
   .log-time { grid-column: 1; }
   .log-level { grid-column: 2; grid-row: 1; text-align: right; }
   .log-message, .log-attributes { grid-column: 1 / -1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 `
 
